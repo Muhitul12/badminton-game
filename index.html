@@ -1,0 +1,216 @@
+<!doctype html><html lang="bn"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>ব্যাডমিন্টন গেম</title>
+<link rel="manifest" href="manifest.json"><link rel="icon" href="icon-192.png"><link rel="apple-touch-icon" href="icon-192.png">
+<style>
+body{margin:0;background:#0d1b2a;color:#fff;font-family:sans-serif;text-align:center;overscroll-behavior:none}
+#menu{max-width:340px;margin:auto;padding:20px}
+button,select,input{font-size:18px;padding:12px;margin:6px 0;width:100%;box-sizing:border-box;border-radius:12px;border:0}
+button{background:#ffd166;font-weight:bold}
+#chat{display:none;position:fixed;left:0;right:0;bottom:0;background:#000c;padding:4px}
+#log{max-height:80px;overflow:auto;text-align:left;font-size:14px;pointer-events:none}
+#chat form{display:flex;gap:4px}#chat input,#chat button{margin:0;padding:8px;font-size:16px}#chat button{width:auto}
+canvas{display:none;margin:auto;touch-action:none}
+</style></head><body>
+<div id="menu">
+<h1>🏸 ব্যাডমিন্টন</h1>
+<select id="n"><option value="2">২ জন (একক)</option><option value="4">৪ জন (দ্বৈত)</option></select>
+<select id="lv"><option value="45">কম্পিউটার: সহজ</option><option value="65" selected>কম্পিউটার: মাঝারি</option><option value="90">কম্পিউটার: কঠিন</option></select>
+<button id="solo">কম্পিউটারের সাথে (অফলাইন)</button>
+<button id="local">এক ফোনে সবাই (অফলাইন)</button>
+<button id="host">অনলাইন রুম খুলুন</button>
+<input id="code" inputmode="numeric" placeholder="রুম কোড">
+<button id="join">রুমে যোগ দিন</button>
+<p id="msg"></p>
+<button id="start" hidden>খেলা শুরু</button>
+<h3>👥 বন্ধু</h3>
+<input id="name" maxlength="15" placeholder="আপনার নাম">
+<p>আমার কোড: <b id="my"></b></p>
+<input id="fname" maxlength="15" placeholder="বন্ধুর নাম">
+<input id="fid" inputmode="numeric" maxlength="6" placeholder="বন্ধুর কোড">
+<button id="add">বন্ধু যোগ করুন</button>
+<div id="friends"></div>
+</div>
+<div id="chat"><div id="log"></div><form id="send"><input id="text" maxlength="100" placeholder="মেসেজ লিখুন" autocomplete="off"><button>পাঠান</button></form></div>
+<canvas id="c"></canvas>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const $=id=>document.getElementById(id), c=$('c'), g=c.getContext('2d');
+let S, N=2, humans=[], me=0, peer, conns=[], hostConn, running=false, last, sent=0;
+const touches={}, goal=[];
+const rand=(a,b)=>a+Math.random()*(b-a), clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const home=i=>({x:N==4?(i<2?28:72):50, y:i%2?30:150});
+
+function newState(){
+  S={n:N,p:[...Array(N)].map((_,i)=>home(i)),score:[0,0],win:-1,rally:0};
+  goal.length=0; serve(0);
+}
+function serve(team){
+  S.rally=0;
+  const s=S.p[team];
+  shot(team,s.x,s.y); S.b.wait=1;
+}
+function shot(team,x,y){
+  S.b={x,y,sx:x,sy:y,tx:rand(10,90),ty:team?rand(105,170):rand(10,75),t:0,d:Math.max(.75,1.35-S.rally*.04),team,wait:0};
+}
+function step(dt){
+  if(S.win>=0) return;
+  const b=S.b, speed=+$('lv').value;
+  // nearest defender chases the shuttle
+  let chaser=-1,best=1e9;
+  S.p.forEach((p,i)=>{const d=Math.hypot(p.x-b.tx,p.y-b.ty); if(i%2!=b.team&&d<best){best=d;chaser=i}});
+  S.p.forEach((p,i)=>{
+    const human=humans.includes(i);
+    const to=human?goal[i]:(i==chaser?{x:b.tx,y:b.ty}:home(i));
+    if(!to) return;
+    const dx=to.x-p.x, dy=to.y-p.y, d=Math.hypot(dx,dy), m=Math.min(d,(human?160:speed)*dt);
+    if(d){p.x+=dx/d*m; p.y+=dy/d*m}
+    p.x=clamp(p.x,4,96); p.y=i%2?clamp(p.y,4,84):clamp(p.y,96,176);
+  });
+  if(b.wait>0){b.wait-=dt; return}
+  b.t+=dt/b.d;
+  b.x=b.sx+(b.tx-b.sx)*Math.min(b.t,1); b.y=b.sy+(b.ty-b.sy)*Math.min(b.t,1);
+  if(b.t>.65){
+    const i=S.p.findIndex((p,i)=>i%2!=b.team&&Math.hypot(p.x-b.x,p.y-b.y)<12);
+    if(i>=0){S.rally++; shot(i%2,b.x,b.y); return}
+  }
+  if(b.t>=1){
+    const t=b.team; S.score[t]++;
+    const [a,o]=[S.score[t],S.score[1-t]];
+    if((a>=21&&a-o>=2)||a==30) S.win=t; else serve(t);
+  }
+}
+function draw(){
+  const k=c.width/100, flip=me%2==1;
+  const X=x=>(flip?100-x:x)*k, Y=y=>(flip?180-y:y)*k;
+  g.fillStyle='#1b7f5a'; g.fillRect(0,0,c.width,c.height);
+  g.strokeStyle='#fff'; g.lineWidth=2; g.strokeRect(2,2,c.width-4,c.height-4);
+  g.beginPath(); g.moveTo(c.width/2,0); g.lineTo(c.width/2,c.height);
+  g.moveTo(0,60*k); g.lineTo(c.width,60*k); g.moveTo(0,120*k); g.lineTo(c.width,120*k); g.stroke();
+  g.fillStyle='#000a'; g.fillRect(0,89*k,c.width,2*k);
+  g.textAlign='center'; g.textBaseline='middle';
+  S.p.forEach((p,i)=>{
+    g.fillStyle=i%2?'#ef476f':'#118ab2';
+    g.beginPath(); g.arc(X(p.x),Y(p.y),6*k,0,7); g.fill();
+    g.fillStyle='#fff'; g.font=4*k+'px sans-serif'; g.fillText(i==me?'★':i+1,X(p.x),Y(p.y));
+  });
+  g.font=(6+4*Math.sin(Math.PI*Math.min(S.b.t,1)))*k+'px sans-serif';
+  g.fillText('🏸',X(S.b.x),Y(S.b.y));
+  g.fillStyle='#fff'; g.font='bold '+8*k+'px sans-serif';
+  g.fillText(S.score[flip?0:1],8*k,80*k); g.fillText(S.score[flip?1:0],8*k,100*k);
+  if(S.win>=0) g.fillText(S.win==0?'নীল দল জয়ী!':'লাল দল জয়ী!',50*k,70*k),g.font=5*k+'px sans-serif',g.fillText('মেনুতে যেতে ট্যাপ করুন',50*k,112*k);
+}
+function loop(now){
+  const dt=Math.min((now-last)/1000,.05); last=now;
+  if(!hostConn){
+    step(dt);
+    if(now-sent>33){sent=now; conns.forEach(o=>o.conn.open&&o.conn.send({S}))}
+  }
+  draw(); requestAnimationFrame(loop);
+}
+function show(){
+  $('menu').style.display='none'; c.style.display='block';
+  const w=Math.min(innerWidth,(innerHeight-(peer?130:0))/1.8); c.width=w; c.height=w*1.8;
+  if(!running){running=true; last=performance.now(); requestAnimationFrame(loop)}
+}
+function begin(list){N=+$('n').value; humans=list; me=0; newState(); show()}
+$('solo').onclick=()=>begin([0]);
+$('local').onclick=()=>{begin([...Array(+$('n').value).keys()]); me=-2};
+
+function point(e){
+  const r=c.getBoundingClientRect(), x=(e.clientX-r.left)/r.width*100, y=(e.clientY-r.top)/r.height*180;
+  return me%2==1?{x:100-x,y:180-y}:{x,y};
+}
+function move(e){
+  const i=touches[e.pointerId]; if(i===undefined) return;
+  const p=point(e);
+  if(hostConn) hostConn.send(p); else goal[i]=p;
+}
+c.onpointerdown=e=>{
+  if(S.win>=0) return location.reload();
+  let i=me;
+  if(me<0){ // same phone: take the closest player on the touched half
+    const p=point(e), side=p.y<90?1:0;
+    i=humans.filter(h=>h%2==side).sort((a,b)=>Math.abs(S.p[a].x-p.x)-Math.abs(S.p[b].x-p.x))[0];
+  }
+  touches[e.pointerId]=i; c.setPointerCapture(e.pointerId); move(e);
+};
+c.onpointermove=move;
+c.onpointerup=c.onpointercancel=e=>delete touches[e.pointerId];
+
+const msg=t=>$('msg').textContent=t;
+const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))||d}catch{return d}};
+const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{}};
+const myId=load('bdm-id',String(Math.floor(100000+Math.random()*900000)));
+save('bdm-id',myId); $('my').textContent=myId;
+let friends=load('bdm-friends',[]);
+$('name').value=load('bdm-name','');
+$('name').onchange=()=>save('bdm-name',$('name').value);
+const hello=()=>({hello:{name:$('name').value.trim()||'খেলোয়াড়',id:myId}});
+function button(text,fn){const b=document.createElement('button');b.textContent=text;b.onclick=fn;return b}
+function renderFriends(){
+  $('friends').replaceChildren(...friends.map(f=>{
+    const row=document.createElement('div'); row.style.display='flex'; row.style.gap='4px';
+    const del=button('✕',()=>{friends=friends.filter(x=>x!==f);save('bdm-friends',friends);renderFriends()});
+    del.style.width='60px';
+    row.append(button('▶ '+f.name+' এর রুমে যান',()=>{$('code').value=f.id;$('join').click()}),del);
+    return row;
+  }));
+}
+function addFriend(name,id){
+  name=String(name).trim().slice(0,15); id=String(id);
+  if(!name||!/^\d{6}$/.test(id)||id==myId) return msg('নাম ও ৬ সংখ্যার সঠিক কোড দিন');
+  friends=[...friends.filter(f=>f.id!=id),{name,id}]; save('bdm-friends',friends); renderFriends(); msg(name+' বন্ধু তালিকায় যোগ হয়েছে');
+}
+$('add').onclick=()=>addFriend($('fname').value,$('fid').value);
+renderFriends();
+function say(t){const d=document.createElement('div');d.textContent=String(t).slice(0,130);$('log').append(d);$('log').scrollTop=1e9}
+function greet(h){
+  say(h.name+' যুক্ত হয়েছেন');
+  $('msg').after(button('➕ '+String(h.name).slice(0,15)+' কে বন্ধু করুন',e=>{addFriend(h.name,h.id);e.target.remove()}));
+}
+const broadcast=d=>conns.forEach(o=>o.conn.open&&o.conn.send(d));
+$('send').onsubmit=e=>{
+  e.preventDefault(); const t=$('text').value.trim(); if(!t) return;
+  const line=($('name').value.trim()||'খেলোয়াড়')+': '+t;
+  if(hostConn) hostConn.send({chat:line}); else {say(line);broadcast({chat:line})}
+  $('text').value='';
+};
+$('host').onclick=()=>{
+  if(!window.Peer) return msg('ইন্টারনেট সংযোগ লাগবে');
+  N=+$('n').value; peer&&peer.destroy(); conns=[];
+  const code=myId;
+  peer=new Peer('bdm-game-'+code);
+  peer.on('open',()=>{msg('রুম কোড: '+code+' (বন্ধুদের দিন)'); $('start').hidden=false});
+  peer.on('error',()=>msg('সংযোগ হয়নি, আবার চেষ্টা করুন'));
+  peer.on('connection',conn=>conn.on('open',()=>{
+    const slot=[1,2,3].slice(0,N-1).find(s=>!conns.some(o=>o.slot==s));
+    if(!slot||running) return conn.close();
+    conns.push({conn,slot}); conn.send({slot}); conn.send(hello()); $('chat').style.display='block';
+    msg('রুম কোড: '+code+' | যোগ দিয়েছে '+conns.length+' জন');
+    conn.on('data',p=>{
+      if(p.chat){const t=String(p.chat).slice(0,130);say(t);broadcast({chat:t})}
+      else if(p.hello) greet(p.hello);
+      else goal[slot]=p;
+    });
+    conn.on('close',()=>{conns=conns.filter(o=>o.conn!=conn); humans=humans.filter(h=>h!=slot)});
+  }));
+};
+$('start').onclick=()=>{$('n').value=N; begin([0,...conns.map(o=>o.slot)])};
+$('join').onclick=()=>{
+  if(!window.Peer) return msg('ইন্টারনেট সংযোগ লাগবে');
+  peer&&peer.destroy(); peer=new Peer(); msg('সংযোগ হচ্ছে…');
+  peer.on('error',()=>msg('রুম পাওয়া যায়নি'));
+  peer.on('open',()=>{
+    hostConn=peer.connect('bdm-game-'+$('code').value.trim());
+    hostConn.on('data',d=>{
+      if(d.chat) say(d.chat);
+      if(d.hello) greet(d.hello);
+      if(d.slot){me=d.slot; $('chat').style.display='block'; hostConn.send(hello()); msg('যোগ হয়েছে। হোস্টের শুরু করার অপেক্ষা…')}
+      if(d.S){S=d.S; if(!running) show()}
+    });
+    hostConn.on('close',()=>{alert('সংযোগ বিচ্ছিন্ন হয়েছে'); location.reload()});
+  });
+};
+if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(()=>{});
+</script></body></html>
